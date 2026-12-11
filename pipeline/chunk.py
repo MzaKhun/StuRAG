@@ -86,6 +86,9 @@ class Block:
 
 
 FENCE = re.compile(r"^(```|~~~)")
+SUBTASK = re.compile(r"^(\*\*)?\(?([a-z])\)")   # „a)“, „(b)“ in Klausuren
+GENERIC_TITLE = re.compile(r"^(examples?|beispiele?|example \d+|beispiel \d+|fortsetzung|forts\.|\(?cont(inued|\.)?\)?|"
+                           r"übung|exercise|aufgabe|quiz|zusammenfassung|summary|recap|wiederholung)\b", re.I)
 PAGE = re.compile(r"^<!-- page (\d+) of \d+ -->\s*$")
 CONTEXT = re.compile(r"^<!-- kontext: .* -->\s*$")
 HEADING = re.compile(r"^(#{1,6})\s+(.*\S)\s*$")
@@ -144,6 +147,8 @@ def to_blocks(md: str) -> list[Block]:
             continue
         if (m := HEADING.match(line)) and not re.search(r"[^\W\d_]", m.group(2)):
             continue  # „## 01“, „## 0 1 2“: als Überschrift erkannte Punktekästchen
+        if (m := HEADING.match(line)) and SUBTASK.match(m.group(2)):
+            line = m.group(2)  # „## b) …“: Teilaufgabe ist Text, keine neue Überschrift
         if m := HEADING.match(line):
             flush()
             blocks.append(Block("heading", m.group(2).strip(), level=len(m.group(1))))
@@ -169,7 +174,6 @@ class Section:
         return sum(len(p) + 2 for p in self.parts)
 
 
-SUBTASK = re.compile(r"^(\*\*)?\(?[a-z]\)")   # „a)“, „(b)“ in Klausuren
 
 
 def sections(blocks: list[Block], split_level: int, page_split: bool) -> list[Section]:
@@ -185,7 +189,12 @@ def sections(blocks: list[Block], split_level: int, page_split: bool) -> list[Se
                 cur = Section([t for _, t in stack])
             continue
         if b.kind == "heading":
-            stack = [(lvl, t) for lvl, t in stack if lvl < b.level] + [(b.level, b.text)]
+            text = b.text
+            if page_split and GENERIC_TITLE.match(text):
+                prev = next((t for lvl, t in reversed(stack) if lvl == b.level), None)
+                if prev:
+                    text = f"{prev.split(' – ')[0]} – {text}"   # „Newton's Interpolation Formula – Example“
+            stack = [(lvl, t) for lvl, t in stack if lvl < b.level] + [(b.level, text)]
             if b.level <= split_level or page_split:
                 out.append(cur)
                 cur = Section([t for _, t in stack])
@@ -286,7 +295,14 @@ def chunk_markdown(md: str, typ: str) -> list[Section]:
         return [p for s in secs for p in pack(s, MAX, False)]
     secs = sections(blocks, split_level=3, page_split=False)
     secs = merge_small(secs, MAX)
-    return [p for s in secs for p in pack(s, MAX, typ in ("klausur", "loesung", "uebung"))]
+    pieces = [p for s in secs for p in pack(s, MAX, typ in ("klausur", "loesung", "uebung"))]
+    if typ in ("klausur", "loesung", "uebung"):
+        for p in pieces:   # „Aufgabe 5 …“ + Teil „a)“ -> zusätzlich „Aufgabe 5a“ im Pfad
+            nr = next((m.group(1) for t in reversed(p.path) if (m := re.match(r"Aufgabe\s+(\d+)", t))), None)
+            letters = [m.group(2) for x in p.parts if (m := SUBTASK.match(x))]
+            if nr and letters:
+                p.path = p.path + [f"Aufgabe {nr}{', '.join(letters)}"]
+    return pieces
 
 
 # ------------------------------------------------------------------ Code
@@ -339,6 +355,15 @@ def chunk_code(src: str, lang: str) -> list[tuple[int, int, str]]:
     return res
 
 
+STUDENT_ID = re.compile(r"-[a-z]{2}\d{2}[a-z]{3}\b")   # Repo-Suffix mit TUM-Kennung
+
+
+def code_title(path: Path, root: Path) -> str:
+    rel = STUDENT_ID.sub("", str(path.relative_to(root)))
+    rel = re.sub(r"w(\d+)h(\d+)", lambda m: f"w{m.group(1)}h{m.group(2)} (Woche {int(m.group(1))} Hausaufgabe {int(m.group(2))})", rel)
+    return rel.replace("_", " ")
+
+
 def skip_code(path: Path) -> bool:
     s = str(path)
     return ("/.git/" in s or "-tests/assignment/" in s or "/build/" in s or "/target/" in s
@@ -347,9 +372,14 @@ def skip_code(path: Path) -> bool:
 
 # ------------------------------------------------------------------ Ausgabe
 
+KURSE_FILE = Path(__file__).parent / "kurse.local.json"   # {"ANA": "Analysis", ...}; in .gitignore
+KURSE = json.loads(KURSE_FILE.read_text()) if KURSE_FILE.exists() else {}
+
+
 def record(kurs, typ, quelle, titel, path, text, seiten=None, zeilen=None, extra=None):
     trail = [p for p in path if p != titel]
-    head = f"{kurs} · {TYP_LABEL[typ]} · {titel}" + (f" · {' › '.join(trail)}" if trail else "")
+    kname = f"{kurs} ({KURSE[kurs]})" if kurs in KURSE else kurs
+    head = f"{kname} · {TYP_LABEL[typ]} · {titel}" + (f" · {' › '.join(trail)}" if trail else "")
     rid = hashlib.sha1(f"{quelle}|{seiten}|{zeilen}|{text[:200]}".encode()).hexdigest()[:12]
     rec = {"id": rid, "kurs": kurs, "typ": typ, "quelle": quelle, "titel": titel, "pfad": trail,
            "seiten": seiten, "zeilen": zeilen, "zeichen": len(text), "text": text,
@@ -411,7 +441,7 @@ def iter_chunks():
             if p.suffix == ".md":
                 typ = doc_type(rel) if doc_type(rel) != "sonstig" else "aufgabe"
                 for s in chunk_markdown(clean_note(p.read_text(errors="ignore")), typ):
-                    yield record(kurs, typ, rel, p.stem, s.path, "\n\n".join(s.parts))
+                    yield record(kurs, typ, rel, code_title(p, root), s.path, "\n\n".join(s.parts))
                 continue
             lang = CODE_EXT.get(p.suffix)
             if not lang:
@@ -422,7 +452,7 @@ def iter_chunks():
                 continue
             seen_code.add(digest)
             for a, b, text in chunk_code(src, lang):
-                yield record(kurs, "code", rel, p.name, [], f"```{lang}\n{text}\n```",
+                yield record(kurs, "code", rel, code_title(p, root), [], f"```{lang}\n{text}\n```",
                              zeilen=f"{a}-{b}", extra={"sprache": lang})
 
 

@@ -86,7 +86,7 @@ class Block:
 
 
 FENCE = re.compile(r"^(```|~~~)")
-SUBTASK = re.compile(r"^(\*\*)?\(?([a-z])\)")   # „a)“, „(b)“ in Klausuren
+SUBTASK = re.compile(r"^(\*\*)?([a-z])\)")   # „a)“ in Klausuren; „(a)“ sind Antwortoptionen
 GENERIC_TITLE = re.compile(r"^(examples?|beispiele?|example \d+|beispiel \d+|fortsetzung|forts\.|\(?cont(inued|\.)?\)?|"
                            r"übung|exercise|aufgabe|quiz|zusammenfassung|summary|recap|wiederholung)\b", re.I)
 PAGE = re.compile(r"^<!-- page (\d+) of \d+ -->\s*$")
@@ -104,7 +104,7 @@ def frontmatter(text: str) -> dict:
     m = re.match(r"\A---\n(.*?)\n---\n", text, flags=re.S)
     if not m:
         return {}
-    return dict(re.findall(r"^(\w+):\s*(.+)$", m.group(1), flags=re.M))
+    return dict(re.findall(r"^(\w+):[ \t]*(.+)$", m.group(1), flags=re.M))   # [ \t]: leeres Feld nimmt nicht die nächste Zeile
 
 
 def to_blocks(md: str) -> list[Block]:
@@ -194,6 +194,11 @@ def sections(blocks: list[Block], split_level: int, page_split: bool) -> list[Se
                 prev = next((t for lvl, t in reversed(stack) if lvl == b.level), None)
                 if prev:
                     text = f"{prev.split(' – ')[0]} – {text}"   # „Newton's Interpolation Formula – Example“
+            if page_split and cur.parts:
+                # Folien: nur die erste Überschrift einer Seite ist der Folientitel,
+                # weitere (z. B. „TCP-Header:“) bleiben als Text in derselben Folie
+                cur.parts.append(f"**{b.text}**")
+                continue
             stack = [(lvl, t) for lvl, t in stack if lvl < b.level] + [(b.level, text)]
             if b.level <= split_level or page_split:
                 out.append(cur)
@@ -418,7 +423,7 @@ def iter_chunks():
             continue
         raw = p.read_text(errors="ignore")
         fm = frontmatter(raw)
-        typ, kurs = doc_type(rel), fm.get("kurs", course_of(rel)).strip()
+        typ, kurs = doc_type(rel), (fm.get("kurs") or course_of(rel)).strip()
         titel = p.stem.replace("_", " ")
         for s in chunk_markdown(clean_note(raw), typ):
             yield record(kurs, typ, rel, titel, s.path, "\n\n".join(s.parts))

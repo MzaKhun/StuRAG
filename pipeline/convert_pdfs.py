@@ -54,9 +54,10 @@ def check_local_only() -> None:
 
 
 def parse(pdf: Path, raw: Path, pages: int) -> None:
-    wait = 600 + 60 * pages
+    # Grafikseiten laufen bei MinerU zusätzlich durch ein Bildmodell und brauchen deutlich länger
+    wait = 600 + 180 * pages
     cmd = [MINERU, "parse", str(pdf), "-p", "all", "--tier", "standard", "--wait", str(wait), "-o", str(raw)]
-    for attempt in range(3):
+    for attempt in range(8):
         res = subprocess.run(cmd, capture_output=True, text=True, timeout=wait + 300)
         if res.returncode == 0 and raw.exists():
             return
@@ -64,8 +65,10 @@ def parse(pdf: Path, raw: Path, pages: int) -> None:
         if "not ready" in msg or "not running" in msg:  # Parse-Server startet gerade neu
             time.sleep(90)
             continue
+        if "still in progress" in msg:  # Parse läuft im Server weiter; erneuter Aufruf hängt sich an
+            continue
         raise RuntimeError(f"mineru parse rc={res.returncode}: {msg}")
-    raise RuntimeError("Parse-Server nach 3 Versuchen nicht bereit")
+    raise RuntimeError("mineru parse nach 8 Versuchen ohne Ergebnis")
 
 
 def main() -> None:
@@ -115,5 +118,28 @@ def main() -> None:
                  "trace": traceback.format_exc()[-800:]})
 
 
+def repost() -> None:
+    """Nur die Nachbearbeitung erneut ausführen (nach Änderungen an mineru_post), ohne neu zu parsen."""
+    raws = sorted(RAW.rglob("*.md"))
+    for n, raw in enumerate(raws, 1):
+        rel = raw.relative_to(RAW)
+        pdf = (VAULT / rel).with_suffix(".pdf")
+        out = OUT / rel
+        if not pdf.exists():
+            continue
+        try:
+            text, _ = postprocess(pdf, raw.read_text())
+        except Exception as e:
+            print(f"{n}/{len(raws)} FEHLER {rel}: {type(e).__name__}: {e}", flush=True)
+            continue
+        changed = not out.exists() or out.read_text() != text
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(text)
+        print(f"{n}/{len(raws)} {'geändert' if changed else 'gleich'}: {rel}", flush=True)
+
+
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:2] == ["--nur-nachbearbeitung"]:
+        repost()
+    else:
+        main()

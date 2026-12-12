@@ -21,6 +21,7 @@ Verwendet von pipeline/convert_pdfs.py und bakeoff/mineru_plus_text.py.
 """
 import hashlib
 import json
+import math
 import re
 from pathlib import Path
 
@@ -50,7 +51,7 @@ def load_blocks(pdf: Path, tier: str) -> dict[tuple[int, int], dict]:
         # page_idx kann relativ zum Teilbereich oder absolut sein
         offset = start - 1 if idxs and min(idxs) == 0 and start > 1 else 0
         for page in data["pages"]:
-            for b in page["blocks"]:
+            for b in page.get("blocks", []):   # leere Seiten haben keine Blöcke
                 # Platzhalter zählen Blöcke ab 1, das Zwischenformat ab 0
                 blocks[(page["page_idx"] + offset + 1, b["index"] + 1)] = b
     return blocks
@@ -60,12 +61,14 @@ MIN_ALNUM = 8  # weniger Buchstaben/Ziffern = Punktekästchen o. Ä., kein Inhal
 
 
 def not_diagonal(obj: dict) -> bool:
-    """Schräg gesetzte Zeichen (Wasserzeichen wie „Lösungsvorschlag“) verwerfen.
-    Waagerechter und um 90° gedrehter Text bleibt erhalten."""
+    """Schräg gesetzte Zeichen (Wasserzeichen wie „Lösungsvorschlag“, ca. 45°) verwerfen.
+    Waagerechter, um 90° gedrehter und leicht geneigter Text (Pfeilbeschriftungen in
+    Ablaufdiagrammen wie „SYN, SEQ=x“, wenige Grad) bleibt erhalten."""
     if obj.get("object_type") != "char":
         return True
     a, b = obj["matrix"][0], obj["matrix"][1]
-    return abs(a) < 1e-3 or abs(b) < 1e-3
+    angle = abs(math.degrees(math.atan2(b, a))) % 90
+    return angle < 20 or angle > 70
 
 
 PAGE_MARK = re.compile(r"^<!-- page \d+ of \d+ -->[ \t]*$", re.M)
